@@ -64,8 +64,14 @@ diubah dengan variabel lingkungan `INHARA_DB_PATH`.
 
 ## Dokumentasi
 
-- [Panduan pengguna per role](docs/04_panduan_pengguna.md), dengan PDF tangkapan
-  layar pada `docs/screenshot/panduan/`.
+| Dokumen | Isi |
+| --- | --- |
+| [docs/01_erd_dan_kamus_data.md](docs/01_erd_dan_kamus_data.md) | ERD dan kamus data |
+| [docs/02_rancangan_akses_dan_dasbor.md](docs/02_rancangan_akses_dan_dasbor.md) | Matriks akses dan rancangan Dasbor Owner |
+| [docs/03_hasil_pengujian.md](docs/03_hasil_pengujian.md) | Skenario black-box dan hasil pytest |
+| [docs/04_panduan_pengguna.md](docs/04_panduan_pengguna.md) | Panduan penggunaan dan bukti visual per role |
+
+Tangkapan layar dan diagram ERD tersedia di `docs/screenshot/` dan `docs/`.
 
 ## Jalankan dengan Docker
 

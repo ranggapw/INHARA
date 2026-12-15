@@ -1,29 +1,47 @@
-# 04 Panduan Pengguna
+# Panduan pengguna
 
-Dokumen ini berisi dokumentasi awal penggunaan INHARA CAMP berdasarkan PDF
-tangkapan layar yang tersedia. PDF menunjukkan tampilan fitur per role, tetapi
-belum mencatat langkah uji terperinci atau hasil pengujian fungsional.
+Semua akun demo harus memakai data simulasi. Jangan gunakan akun atau sandi
+produksi pada demo publik.
 
-## Tangkapan layar fitur per role
+## Petugas
 
-[Buka Langkah-langkah Fitur Role (PDF)](screenshot/panduan/Langkah-langkah_Fitur_Role.pdf).
+1. Login menggunakan akun Petugas.
+2. Buka **Inventaris** untuk melihat alat dan mencatat barang masuk.
+3. Buka **Transaksi** untuk mencatat penyewaan, pembayaran, atau pengembalian.
+4. Buka **Laporan** untuk mencari riwayat transaksi dan mengunduh CSV/nota.
+5. Petugas tidak dapat mengubah master, membatalkan transaksi, atau mengelola
+   akun.
 
-PDF mengelompokkan tampilan aplikasi sebagai berikut:
+## Kepala
 
-| Role pada PDF | Fitur yang ditampilkan |
-| --- | --- |
-| Kepala | Ringkasan, Inventaris, Identitas Penyewa, Transaksi, Laporan, Pengguna & Audit |
-| Petugas | Ringkasan, Inventaris, Transaksi, Laporan |
-| Owner | Dasbor Owner |
+1. Login menggunakan akun Kepala.
+2. Gunakan fitur operasional seperti Petugas.
+3. Kelola kategori, alat, dan identitas penyewa pada **Inventaris** atau menu
+   terkait.
+4. Batalkan transaksi yang belum dimulai dengan mengisi alasan.
+5. Gunakan **Pengguna & audit** untuk membuat/menonaktifkan akun dan meninjau
+   jejak aksi.
 
-## Catatan untuk revisi
+## Owner
 
-- README aplikasi menggunakan role **Owner, Admin, dan Kasir**, sedangkan PDF
-  menggunakan **Owner, Kepala, dan Petugas**. Pastikan istilah dan pemetaan role
-  disamakan dengan role yang aktif di aplikasi.
-- Pada PDF, bagian **Ringkasan** untuk role Kepala tampak berisi tangkapan layar
-  Inventaris dan ada tangkapan layar Inventaris yang berulang.
-- Bagian Owner belum selengkap bagian role lainnya.
-- Tangkapan layar ini merupakan bukti tampilan, bukan bukti bahwa skenario
-  pengujian telah berhasil. Hasil uji perlu dicatat terpisah setelah langkahnya
-  dijalankan.
+1. Login menggunakan akun Owner.
+2. Pilih bulan dan jenis periode pada **Dasbor Owner**.
+3. Baca KPI periode, KPI kondisi saat ini, pembanding, grafik, peringkat alat,
+   dan prioritas transaksi terlambat.
+4. Unduh rekap CSV periode terpilih untuk pemeriksaan ulang.
+5. Owner hanya mendapat akses baca data bisnis dan tetap dapat mengganti sandi
+   sendiri.
+
+## Bukti visual
+
+Screenshot halaman role live yang sudah tersedia:
+
+- [Dokumentasi fitur per role (PDF)](screenshot/panduan/Langkah-langkah_Fitur_Role.pdf)
+- [Ringkasan Kepala](<screenshot/Dasbor Role kepala.png>)
+- [Ringkasan Petugas](<screenshot/Dasbor Role petugas.png>)
+- [Dasbor Owner](<screenshot/Dasbor Role owner.png>)
+- [Tim Pengembang dan NIM](<screenshot/Tim Pengembang NIM.png>)
+
+Screenshot menggunakan data simulasi. Bukti halaman role tidak menggantikan
+pengujian otorisasi backend. Tambahkan screenshot pembatalan/audit Kepala dan
+hasil unduh CSV setelah skenario tersebut diverifikasi.
