@@ -62,6 +62,11 @@ diubah dengan variabel lingkungan `INHARA_DB_PATH`.
 - Owner melihat riwayat login seluruh akun beserta filter username; admin dan
   kasir hanya melihat riwayat aktivitas akunnya sendiri.
 
+## Dokumentasi
+
+- [Panduan pengguna per role](docs/04_panduan_pengguna.md), dengan PDF tangkapan
+  layar pada `docs/screenshot/panduan/`.
+
 ## Jalankan dengan Docker
 
 Pasang Docker Desktop, lalu dari folder proyek jalankan:
