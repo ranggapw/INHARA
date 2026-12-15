@@ -9,6 +9,7 @@
 | Ubah master alat, kategori, dan penyewa | Tidak | Ya | Tidak | Perubahan master dipusatkan pada pengawas. |
 | Batalkan transaksi dengan alasan | Tidak | Ya | Tidak | Mencegah perubahan tanpa jejak dan pemisahan tugas. |
 | Kelola akun Petugas/Owner | Tidak | Ya | Tidak | Pengelolaan akun dibatasi kepada Kepala. |
+| Baca riwayat login | Akun sendiri | Semua akun | Tidak | Petugas memeriksa aktivitas akunnya; Kepala mengawasi seluruh akun. |
 | Baca Dasbor Owner dan unduh rekap CSV | Tidak | Tidak | Ya | Owner memperoleh ringkasan baca-saja untuk keputusan. |
 | Ganti sandi sendiri | Ya | Ya | Ya | Setiap pemilik akun mengelola kredensialnya sendiri. |
 
@@ -39,7 +40,7 @@ tidak memperoleh izin operasional dengan menyembunyikan atau menampilkan tombol.
 |---|---|---|
 | Penyewaan tidak batal | Periode | Jumlah transaksi yang tanggal sewanya di periode, status bukan `Dibatalkan` (termasuk yang selesai). |
 | Nilai sewa tidak batal | Periode | Jumlah `rental_details.subtotal` untuk transaksi bukan batal periode. |
-| Terlambat | Kondisi saat ini | Transaksi bukan batal/selesai dengan `due_date` sebelum hari ini. |
+| Terlambat | Kondisi saat ini | Transaksi berstatus `Aktif` dengan `due_date` sebelum hari ini. |
 | Unit tersedia | Kondisi saat ini | Jumlah unit tersedia hari ini dibanding stok total. |
 
 Grafik batang membandingkan nilai sewa periode terpilih dengan pembanding

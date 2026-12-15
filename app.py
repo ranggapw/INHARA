@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import csv
 import hashlib
 import hmac
@@ -41,37 +42,29 @@ LOGIN_ACTION_LABELS = {
     "logout": "Keluar",
     "login_gagal": "Gagal",
 }
-ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "kasir": "Kasir"}
+ROLE_LABELS = {
+    "kepala": "Kepala",
+    "petugas": "Petugas",
+    "owner": "Owner",
+}
 ROLE_PAGES = {
-    "owner": (
+    "kepala": (
         "Ringkasan",
-        "Data alat",
-        "Kategori alat",
+        "Inventaris",
         "Identitas penyewa",
-        "Penyewaan baru",
         "Transaksi",
         "Pengembalian",
-        "Riwayat login",
-        "Manajemen pengguna",
+        "Laporan",
+        "Pengguna & audit",
     ),
-    "admin": (
+    "petugas": (
         "Ringkasan",
-        "Data alat",
-        "Kategori alat",
-        "Identitas penyewa",
-        "Penyewaan baru",
+        "Inventaris",
         "Transaksi",
         "Pengembalian",
-        "Riwayat login",
+        "Laporan",
     ),
-    "kasir": (
-        "Ringkasan",
-        "Identitas penyewa",
-        "Penyewaan baru",
-        "Transaksi",
-        "Pengembalian",
-        "Riwayat login",
-    ),
+    "owner": ("Dasbor Owner",),
 }
 
 
@@ -159,7 +152,11 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'Aktif',
                 returned_at TEXT,
                 fine INTEGER NOT NULL DEFAULT 0 CHECK (fine >= 0),
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL DEFAULT '',
+                cancelled_by TEXT,
+                cancelled_at TEXT,
+                cancellation_note TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS rental_details (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -194,8 +191,8 @@ def init_db() -> None:
                 username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
                 full_name TEXT NOT NULL DEFAULT '',
-                role TEXT NOT NULL DEFAULT 'kasir'
-                    CHECK (role IN ('owner', 'admin', 'kasir')),
+                role TEXT NOT NULL DEFAULT 'petugas'
+                    CHECK (role IN ('kepala', 'petugas', 'owner')),
                 is_active INTEGER NOT NULL DEFAULT 1
                     CHECK (is_active IN (0, 1)),
                 created_at TEXT NOT NULL,
@@ -216,8 +213,72 @@ def init_db() -> None:
                 ON login_history(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_login_history_username
                 ON login_history(username_attempted, created_at DESC);
+            CREATE TABLE IF NOT EXISTS stock_receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                received_at TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS stock_receipt_details (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                receipt_id INTEGER NOT NULL
+                    REFERENCES stock_receipts(id) ON DELETE CASCADE,
+                equipment_id INTEGER NOT NULL REFERENCES equipment(id),
+                quantity INTEGER NOT NULL CHECK (quantity >= 1)
+            );
+            CREATE TABLE IF NOT EXISTS rental_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id INTEGER NOT NULL
+                    REFERENCES rental_transactions(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                amount INTEGER NOT NULL CHECK (amount >= 0),
+                paid_at TEXT NOT NULL,
+                method TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS rental_unit_returns (
+                transaction_id INTEGER NOT NULL
+                    REFERENCES rental_transactions(id) ON DELETE CASCADE,
+                equipment_unit_id INTEGER NOT NULL
+                    REFERENCES equipment_units(id),
+                returned_at TEXT NOT NULL,
+                fine INTEGER NOT NULL DEFAULT 0 CHECK (fine >= 0),
+                PRIMARY KEY (transaction_id, equipment_unit_id)
+            );
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
+
+        transaction_columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(rental_transactions)"
+            )
+        }
+        for column, definition in (
+            ("created_by", "TEXT NOT NULL DEFAULT ''"),
+            ("cancelled_by", "TEXT"),
+            ("cancelled_at", "TEXT"),
+            ("cancellation_note", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in transaction_columns:
+                connection.execute(
+                    f"ALTER TABLE rental_transactions ADD COLUMN {column} {definition}"
+                )
 
         equipment_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(equipment)")
@@ -267,7 +328,10 @@ def init_db() -> None:
         users_schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'"
         ).fetchone()
-        if users_schema and "'staf'" in users_schema["sql"]:
+        if users_schema and any(
+            legacy_role in users_schema["sql"]
+            for legacy_role in ("'staf'", "'admin'", "'kasir'")
+        ):
             connection.commit()
             connection.execute("PRAGMA foreign_keys = OFF")
             connection.executescript(
@@ -277,8 +341,8 @@ def init_db() -> None:
                     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     password_hash TEXT NOT NULL,
                     full_name TEXT NOT NULL DEFAULT '',
-                    role TEXT NOT NULL DEFAULT 'kasir'
-                        CHECK (role IN ('owner', 'admin', 'kasir')),
+                    role TEXT NOT NULL DEFAULT 'petugas'
+                        CHECK (role IN ('kepala', 'petugas', 'owner')),
                     is_active INTEGER NOT NULL DEFAULT 1
                         CHECK (is_active IN (0, 1)),
                     created_at TEXT NOT NULL,
@@ -288,7 +352,12 @@ def init_db() -> None:
                     (id, username, password_hash, full_name, role,
                      is_active, created_at, last_login_at)
                 SELECT id, username, password_hash, full_name,
-                       CASE role WHEN 'staf' THEN 'kasir' ELSE role END,
+                       CASE role
+                           WHEN 'admin' THEN 'kepala'
+                           WHEN 'kasir' THEN 'petugas'
+                           WHEN 'staf' THEN 'petugas'
+                           ELSE role
+                       END,
                        is_active, created_at, last_login_at
                 FROM users;
                 DROP TABLE users;
@@ -298,17 +367,17 @@ def init_db() -> None:
             connection.commit()
             connection.execute("PRAGMA foreign_keys = ON")
 
-        has_owner = connection.execute(
-            "SELECT 1 FROM users WHERE role = 'owner' LIMIT 1"
+        has_head = connection.execute(
+            "SELECT 1 FROM users WHERE role = 'kepala' AND is_active = 1 LIMIT 1"
         ).fetchone()
-        if has_owner is None:
-            first_user = connection.execute(
-                "SELECT id FROM users ORDER BY id LIMIT 1"
+        if has_head is None:
+            first_manager = connection.execute(
+                "SELECT id FROM users WHERE is_active = 1 ORDER BY id LIMIT 1"
             ).fetchone()
-            if first_user is not None:
+            if first_manager is not None:
                 connection.execute(
-                    "UPDATE users SET role = 'owner' WHERE id = ?",
-                    (first_user["id"],),
+                    "UPDATE users SET role = 'kepala' WHERE id = ?",
+                    (first_manager["id"],),
                 )
 
 
@@ -459,7 +528,8 @@ def create_user(
     username: str,
     password: str,
     full_name: str = "",
-    role: str = "kasir",
+    role: str = "petugas",
+    actor: dict[str, object] | None = None,
 ) -> dict[str, object]:
     normalized = username.strip().lower()
     if not USERNAME_PATTERN.fullmatch(normalized):
@@ -473,6 +543,11 @@ def create_user(
         )
     if role not in ROLE_LABELS:
         raise ValueError("Role pengguna tidak valid.")
+    if actor is None:
+        if db_has_users() or role != "kepala":
+            raise PermissionError("Hanya pendaftaran akun Kepala pertama yang diizinkan.")
+    else:
+        require_role(actor, "kepala")
     display_name = full_name.strip() or normalized
     with connect_db() as connection:
         try:
@@ -504,9 +579,70 @@ def current_user() -> dict[str, object] | None:
     return st.session_state.get("auth_user")
 
 
+def refresh_session_user() -> dict[str, object] | None:
+    session_user = current_user()
+    if session_user is None:
+        return None
+    with connect_db() as connection:
+        row = connection.execute(
+            """
+            SELECT id, username, full_name, role, is_active
+            FROM users WHERE id = ?
+            """,
+            (session_user["id"],),
+        ).fetchone()
+    if row is None or not row["is_active"]:
+        st.session_state.pop("auth_user", None)
+        st.session_state.pop("main_menu", None)
+        return None
+    refreshed = {
+        "id": row["id"],
+        "username": row["username"],
+        "full_name": row["full_name"],
+        "role": row["role"],
+    }
+    st.session_state["auth_user"] = refreshed
+    return refreshed
+
+
+def require_role(
+    user: dict[str, object] | None, *allowed_roles: str
+) -> dict[str, object]:
+    if user is None or user.get("role") not in allowed_roles:
+        raise PermissionError("Akses ditolak untuk peran pengguna ini.")
+    return user
+
+
+def record_audit(
+    actor_user_id: int | None,
+    action: str,
+    entity_type: str,
+    entity_id: str | int,
+    details: str = "",
+) -> None:
+    with connect_db() as connection:
+        connection.execute(
+            """
+            INSERT INTO audit_log
+                (actor_user_id, action, entity_type, entity_id, details, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                actor_user_id,
+                action,
+                entity_type,
+                str(entity_id),
+                details,
+                now_timestamp(),
+            ),
+        )
+
+
 def start_session(user: dict[str, object]) -> None:
     st.session_state["auth_user"] = user
-    st.session_state["main_menu"] = "Ringkasan"
+    st.session_state["main_menu"] = (
+        "Dasbor Owner" if user["role"] == "owner" else "Ringkasan"
+    )
 
 
 def end_session() -> None:
@@ -519,8 +655,9 @@ def end_session() -> None:
 
 
 def load_login_history(user: dict[str, object]) -> list[sqlite3.Row]:
+    require_role(user, "kepala", "petugas")
     with connect_db() as connection:
-        if user["role"] == "owner":
+        if user["role"] == "kepala":
             return connection.execute(
                 "SELECT * FROM login_history ORDER BY id DESC LIMIT ?",
                 (LOGIN_HISTORY_LIMIT,),
@@ -536,7 +673,8 @@ def load_login_history(user: dict[str, object]) -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def load_users() -> list[sqlite3.Row]:
+def load_users(actor: dict[str, object]) -> list[sqlite3.Row]:
+    require_role(actor, "kepala")
     with connect_db() as connection:
         return connection.execute(
             """
@@ -548,51 +686,63 @@ def load_users() -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def update_user_role(user_id: int, role: str) -> None:
+def update_user_role(
+    user_id: int, role: str, actor: dict[str, object]
+) -> None:
+    require_role(actor, "kepala")
     if role not in ROLE_LABELS:
         raise ValueError("Role pengguna tidak valid.")
     with connect_db() as connection:
-        owners = connection.execute(
-            "SELECT COUNT(*) FROM users WHERE role = 'owner'"
+        heads = connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'kepala' AND is_active = 1"
         ).fetchone()[0]
         current = connection.execute(
-            "SELECT role FROM users WHERE id = ?", (user_id,)
+            "SELECT role, is_active FROM users WHERE id = ?", (user_id,)
         ).fetchone()
         if (
             current is not None
-            and current["role"] == "owner"
-            and role != "owner"
-            and owners <= 1
+            and current["role"] == "kepala"
+            and current["is_active"]
+            and role != "kepala"
+            and heads <= 1
         ):
-            raise ValueError("Minimal harus ada satu akun owner.")
+            raise ValueError("Minimal harus ada satu akun Kepala aktif.")
         connection.execute(
             "UPDATE users SET role = ? WHERE id = ?", (role, user_id)
         )
+    record_audit(int(actor["id"]), "ubah_peran", "users", user_id, role)
 
 
-def set_user_active(user_id: int, is_active: bool) -> None:
+def set_user_active(
+    user_id: int, is_active: bool, actor: dict[str, object]
+) -> None:
+    require_role(actor, "kepala")
     with connect_db() as connection:
         if not is_active:
-            owners = connection.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'owner' AND is_active = 1"
+            heads = connection.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'kepala' AND is_active = 1"
             ).fetchone()[0]
             current = connection.execute(
                 "SELECT role, is_active FROM users WHERE id = ?", (user_id,)
             ).fetchone()
             if (
                 current is not None
-                and current["role"] == "owner"
+                and current["role"] == "kepala"
                 and current["is_active"]
-                and owners <= 1
+                and heads <= 1
             ):
-                raise ValueError("Akun owner aktif terakhir tidak bisa dinonaktifkan.")
+                raise ValueError("Akun Kepala aktif terakhir tidak bisa dinonaktifkan.")
         connection.execute(
             "UPDATE users SET is_active = ? WHERE id = ?",
             (1 if is_active else 0, user_id),
         )
+    record_audit(int(actor["id"]), "ubah_status", "users", user_id, str(is_active))
 
 
-def reset_user_password(user_id: int, new_password: str) -> None:
+def reset_user_password(
+    user_id: int, new_password: str, actor: dict[str, object]
+) -> None:
+    require_role(actor, "kepala")
     if len(new_password) < MIN_PASSWORD_LENGTH:
         raise ValueError(
             f"Password minimal {MIN_PASSWORD_LENGTH} karakter."
@@ -602,7 +752,32 @@ def reset_user_password(user_id: int, new_password: str) -> None:
             "UPDATE users SET password_hash = ? WHERE id = ?",
             (hash_password(new_password), user_id),
         )
+    record_audit(int(actor["id"]), "reset_sandi", "users", user_id)
 
+
+def change_own_password(
+    current_password_value: str,
+    new_password: str,
+    actor: dict[str, object],
+) -> None:
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password minimal {MIN_PASSWORD_LENGTH} karakter.")
+    with connect_db() as connection:
+        user = connection.execute(
+            "SELECT password_hash FROM users WHERE id = ?",
+            (actor["id"],),
+        ).fetchone()
+        if user is None or not verify_password(
+            current_password_value, user["password_hash"]
+        ):
+            raise ValueError("Password saat ini tidak sesuai.")
+        connection.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(new_password), actor["id"]),
+        )
+    record_audit(
+        int(actor["id"]), "ganti_sandi", "users", int(actor["id"])
+    )
 
 
 def rental_days(start: date, due: date) -> int:
@@ -964,6 +1139,8 @@ def rupiah(amount: int) -> str:
 
 
 def transaction_status(row: sqlite3.Row) -> str:
+    if row["status"] == "Dibatalkan":
+        return "Dibatalkan"
     if row["status"] == "Selesai":
         return "Dikembalikan"
     today = date.today()
@@ -1441,7 +1618,215 @@ def render_page_heading(title: str, subtitle: str) -> None:
 
 
 def render_dashboard() -> None:
-    render_dashboard_content()
+    user = current_user()
+    if user is not None and user["role"] == "owner":
+        render_owner_dashboard()
+    else:
+        require_role(user, "kepala", "petugas")
+        render_dashboard_content()
+
+
+def owner_period_totals(start: date, end: date) -> tuple[int, int]:
+    with connect_db() as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(DISTINCT t.id) AS transaction_count,
+                   COALESCE(SUM(d.subtotal), 0) AS rental_value
+            FROM rental_transactions t
+            LEFT JOIN rental_details d ON d.transaction_id = t.id
+            WHERE t.rent_date BETWEEN ? AND ?
+              AND t.status != 'Dibatalkan'
+            """,
+            (start.isoformat(), end.isoformat()),
+        ).fetchone()
+    return int(row["transaction_count"]), int(row["rental_value"])
+
+
+def render_owner_dashboard() -> None:
+    require_role(current_user(), "owner")
+    today = date.today()
+    render_page_heading(
+        "Dasbor Owner",
+        "Pantau nilai penyewaan, perlengkapan, dan tindak lanjut operasional.",
+    )
+    period_mode = st.radio(
+        "Jenis periode",
+        ("Sampai tanggal setara", "Bulan penuh"),
+        horizontal=True,
+    )
+    month_options = []
+    for offset in range(12):
+        serial = today.year * 12 + today.month - 1 - offset
+        year, month_zero = divmod(serial, 12)
+        month_options.append((year, month_zero + 1))
+    month_names = (
+        "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+        "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+    )
+    selected_month = st.selectbox(
+        "Bulan laporan",
+        month_options,
+        format_func=lambda value: f"{month_names[value[1] - 1]} {value[0]}",
+    )
+    year, month = selected_month
+    month_end = date(year, month, calendar.monthrange(year, month)[1])
+    selected_end = (
+        month_end
+        if period_mode == "Bulan penuh"
+        else date(year, month, min(today.day, month_end.day))
+    )
+    selected_start = date(year, month, 1)
+    previous_serial = year * 12 + month - 2
+    previous_year, previous_month_zero = divmod(previous_serial, 12)
+    previous_start = date(previous_year, previous_month_zero + 1, 1)
+    previous_end = date(
+        previous_year,
+        previous_month_zero + 1,
+        min(
+            selected_end.day,
+            calendar.monthrange(previous_year, previous_month_zero + 1)[1],
+        ),
+    )
+    st.caption(
+        f"Periode terpilih: {selected_start:%d-%m-%Y}–{selected_end:%d-%m-%Y}. "
+        f"Pembanding setara: {previous_start:%d-%m-%Y}–{previous_end:%d-%m-%Y}."
+    )
+    current_count, current_value = owner_period_totals(
+        selected_start, selected_end
+    )
+    previous_count, previous_value = owner_period_totals(
+        previous_start, previous_end
+    )
+    with connect_db() as connection:
+        overdue_count = connection.execute(
+            """
+            SELECT COUNT(*) FROM rental_transactions
+            WHERE status = 'Aktif' AND due_date < ?
+            """,
+            (today.isoformat(),),
+        ).fetchone()[0]
+        total_units = connection.execute(
+            "SELECT COALESCE(SUM(stock), 0) FROM equipment"
+        ).fetchone()[0]
+    stock_summary = load_stock_summary(today)
+    available_units = sum(
+        int(item["Sisa tersedia"]) for item in stock_summary
+    )
+    metrics = st.columns(4)
+    metrics[0].metric("Penyewaan tidak batal", current_count)
+    metrics[1].metric("Nilai sewa tidak batal", rupiah(current_value))
+    metrics[2].metric("Terlambat · kondisi saat ini", overdue_count)
+    metrics[3].metric(
+        "Unit tersedia · kondisi saat ini",
+        f"{available_units} dari {total_units} unit",
+    )
+    if previous_value:
+        change = (current_value - previous_value) / previous_value * 100
+        st.caption(f"Perubahan nilai sewa terhadap pembanding: {change:+.1f}%.")
+    else:
+        st.caption("Pembanding tidak memiliki nilai sewa; persentase tidak dihitung.")
+    comparison_data = [
+        {"Periode": "Pembanding setara", "Nilai sewa (Rp)": previous_value},
+        {"Periode": "Periode terpilih", "Nilai sewa (Rp)": current_value},
+    ]
+    st.subheader("Perbandingan nilai sewa")
+    comparison_chart = (
+        alt.Chart(alt.Data(values=comparison_data))
+        .mark_bar()
+        .encode(
+            x=alt.X("Periode:N", sort=None, axis=alt.Axis(title=None)),
+            y=alt.Y(
+                "Nilai sewa (Rp):Q",
+                scale=alt.Scale(zero=True),
+                axis=alt.Axis(title="Rupiah"),
+            ),
+            tooltip=["Periode:N", "Nilai sewa (Rp):Q"],
+        )
+        .properties(height=240)
+    )
+    st.altair_chart(comparison_chart, width="stretch")
+    with connect_db() as connection:
+        ranking = connection.execute(
+            """
+            SELECT e.code, e.equipment_name, c.name AS category,
+                   SUM(d.quantity) AS units_rented,
+                   SUM(d.subtotal) AS rental_value
+            FROM rental_details d
+            JOIN rental_transactions t ON t.id = d.transaction_id
+            JOIN equipment e ON e.id = d.equipment_id
+            JOIN categories c ON c.id = e.category_id
+            WHERE t.rent_date BETWEEN ? AND ? AND t.status != 'Dibatalkan'
+            GROUP BY e.id
+            ORDER BY units_rented DESC, rental_value DESC
+            LIMIT 10
+            """,
+            (selected_start.isoformat(), selected_end.isoformat()),
+        ).fetchall()
+        priorities = connection.execute(
+            """
+            SELECT code, customer_name, due_date
+            FROM rental_transactions
+            WHERE status = 'Aktif' AND due_date < ?
+            ORDER BY due_date
+            """,
+            (today.isoformat(),),
+        ).fetchall()
+        export_rows = connection.execute(
+            """
+            SELECT t.code AS transaction_code, t.rent_date,
+                   t.customer_name, e.code AS equipment_code,
+                   e.equipment_name, d.quantity, d.daily_rate, d.subtotal
+            FROM rental_details d
+            JOIN rental_transactions t ON t.id = d.transaction_id
+            JOIN equipment e ON e.id = d.equipment_id
+            WHERE t.rent_date BETWEEN ? AND ? AND t.status != 'Dibatalkan'
+            ORDER BY t.rent_date, t.code, e.code
+            """,
+            (selected_start.isoformat(), selected_end.isoformat()),
+        ).fetchall()
+    st.subheader("Peringkat alat paling sering disewa")
+    st.dataframe(
+        [
+            {
+                "Kode alat": row["code"],
+                "Nama alat": row["equipment_name"],
+                "Kategori": row["category"],
+                "Unit disewakan": row["units_rented"],
+                "Nilai sewa (Rp)": row["rental_value"],
+            }
+            for row in ranking
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    st.subheader("Prioritas operasional saat ini")
+    st.dataframe(
+        [
+            {
+                "Kode transaksi": row["code"],
+                "Penyewa": row["customer_name"],
+                "Jatuh tempo": row["due_date"],
+                "Tindak lanjut": "Hubungi penyewa dan jadwalkan pengembalian",
+            }
+            for row in priorities
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    export = io.StringIO()
+    fields = (
+        "transaction_code", "rent_date", "customer_name", "equipment_code",
+        "equipment_name", "quantity", "daily_rate", "subtotal",
+    )
+    writer = csv.DictWriter(export, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows(dict(row) for row in export_rows)
+    st.download_button(
+        "Unduh rekap periode CSV",
+        data=export.getvalue(),
+        file_name=f"rekap_owner_{year}_{month:02d}.csv",
+        mime="text/csv",
+    )
 
 
 def render_dashboard_content() -> None:
@@ -1451,27 +1836,30 @@ def render_dashboard_content() -> None:
         "Pantau aktivitas dan perlengkapan INHARA CAMP.",
     )
     with connect_db() as connection:
-        categories_count = connection.execute(
-            "SELECT COUNT(*) FROM categories"
-        ).fetchone()[0]
-        equipment_count = connection.execute(
-            "SELECT COUNT(*) FROM equipment"
-        ).fetchone()[0]
         units_count = connection.execute(
             "SELECT COALESCE(SUM(stock), 0) FROM equipment"
         ).fetchone()[0]
 
     transactions = load_transactions()
-    current = [row for row in transactions if row["status"] != "Selesai"]
+    current = [
+        row for row in transactions
+        if row["status"] not in ("Selesai", "Dibatalkan")
+    ]
+    upcoming = [
+        row for row in current if transaction_status(row) == "Akan datang"
+    ]
+    renting = [
+        row for row in current if transaction_status(row) == "Sedang disewa"
+    ]
     overdue = [row for row in current if transaction_status(row) == "Terlambat"]
     stock_summary = load_stock_summary(today)
     available_count = sum(int(item["Sisa tersedia"]) for item in stock_summary)
 
     metrics = st.columns(4)
-    metrics[0].metric("Penyewaan aktif", len(current))
-    metrics[1].metric("Unit tersedia", available_count, f"dari {units_count} unit")
+    metrics[0].metric("Akan datang", len(upcoming))
+    metrics[1].metric("Sedang disewa", len(renting))
     metrics[2].metric("Terlambat", len(overdue))
-    metrics[3].metric("Kategori alat", categories_count, f"{equipment_count} jenis alat")
+    metrics[3].metric("Unit tersedia", available_count, f"dari {units_count} unit")
 
     if overdue:
         st.warning(f"Ada {len(overdue)} transaksi yang terlambat dikembalikan.")
@@ -1610,6 +1998,7 @@ def render_dashboard_content() -> None:
 
 
 def render_categories() -> None:
+    actor = require_role(current_user(), "kepala")
     render_page_heading(
         "Kategori alat",
         "Kelola kelompok kategori perlengkapan camping.",
@@ -1635,14 +2024,19 @@ def render_categories() -> None:
             else:
                 try:
                     with connect_db() as connection:
-                        connection.execute(
+                        code = next_business_code(connection, "categories", "KAT")
+                        cursor = connection.execute(
                             "INSERT INTO categories (code, name, description) VALUES (?, ?, ?)",
                             (
-                                next_business_code(connection, "categories", "KAT"),
+                                code,
                                 name.strip(),
                                 description.strip(),
                             ),
                         )
+                    record_audit(
+                        int(actor["id"]), "buat_kategori", "categories",
+                        cursor.lastrowid, code,
+                    )
                     categories = load_categories()
                     st.success("Kategori berhasil ditambahkan.")
                 except sqlite3.IntegrityError:
@@ -1687,6 +2081,10 @@ def render_categories() -> None:
                     if cursor.rowcount != 1:
                         st.error("Kategori tidak ditemukan, perubahan tidak disimpan.")
                     else:
+                        record_audit(
+                            int(actor["id"]), "ubah_kategori", "categories",
+                            selected_id, new_name.strip(),
+                        )
                         categories = load_categories()
                         st.success("Kategori berhasil diperbarui.")
                 except sqlite3.IntegrityError:
@@ -1718,6 +2116,10 @@ def render_categories() -> None:
                     connection.execute(
                         "DELETE FROM categories WHERE id = ?", (selected_id,)
                     )
+                record_audit(
+                    int(actor["id"]), "hapus_kategori", "categories",
+                    selected_id,
+                )
                 st.success("Kategori berhasil dihapus.")
                 st.rerun()
             except sqlite3.IntegrityError:
@@ -1725,6 +2127,7 @@ def render_categories() -> None:
 
 
 def render_equipment() -> None:
+    actor = require_role(current_user(), "kepala")
     st.markdown('<div class="section-heading">Perlengkapan camping</div>', unsafe_allow_html=True)
     st.markdown('<p class="section-description">Kelola stok, status unit, dan tarif setiap perlengkapan.</p>', unsafe_allow_html=True)
     with connect_db() as connection:
@@ -1763,6 +2166,7 @@ def render_equipment() -> None:
             else:
                 try:
                     with connect_db() as connection:
+                        code = next_business_code(connection, "equipment", "ALT")
                         cursor = connection.execute(
                             """
                             INSERT INTO equipment
@@ -1770,7 +2174,7 @@ def render_equipment() -> None:
                             VALUES (?, ?, ?, ?, ?, ?)
                             """,
                             (
-                                next_business_code(connection, "equipment", "ALT"),
+                                code,
                                 equipment_type.strip(),
                                 equipment_name.strip(),
                                 category_id,
@@ -1781,6 +2185,10 @@ def render_equipment() -> None:
                         sync_equipment_units(
                             connection, cursor.lastrowid, int(stock)
                         )
+                    record_audit(
+                        int(actor["id"]), "buat_alat", "equipment",
+                        cursor.lastrowid, code,
+                    )
                     st.success("Alat berhasil ditambahkan.")
                     st.rerun()
                 except ValueError as error:
@@ -1868,6 +2276,10 @@ def render_equipment() -> None:
                                 selected_id,
                             ),
                         )
+                    record_audit(
+                        int(actor["id"]), "ubah_alat", "equipment",
+                        selected_id, new_equipment_name.strip(),
+                    )
                     st.success("Data alat berhasil diperbarui.")
                     st.rerun()
                 except ValueError as error:
@@ -1887,16 +2299,113 @@ def render_equipment() -> None:
                     connection.execute(
                         "DELETE FROM equipment WHERE id = ?", (selected_id,)
                     )
+                record_audit(
+                    int(actor["id"]), "hapus_alat", "equipment", selected_id
+                )
                 st.success("Alat berhasil dihapus.")
                 st.rerun()
             except sqlite3.IntegrityError:
                 st.error("Alat tidak bisa dihapus karena sudah tercatat di transaksi.")
 
 
+def record_stock_receipt(
+    equipment_id: int,
+    quantity: int,
+    received_at: date,
+    note: str,
+    actor: dict[str, object],
+) -> str:
+    require_role(actor, "kepala", "petugas")
+    if quantity < 1:
+        raise ValueError("Jumlah barang masuk minimal satu unit.")
+    with connect_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        equipment = connection.execute(
+            "SELECT id, stock FROM equipment WHERE id = ?", (equipment_id,)
+        ).fetchone()
+        if equipment is None:
+            raise ValueError("Perlengkapan tidak ditemukan.")
+        code = next_business_code(connection, "stock_receipts", "BMK", 6)
+        cursor = connection.execute(
+            """
+            INSERT INTO stock_receipts
+                (code, received_at, note, created_at, created_by)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                code,
+                received_at.isoformat(),
+                note.strip(),
+                now_timestamp(),
+                str(actor["username"]),
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO stock_receipt_details (receipt_id, equipment_id, quantity)
+            VALUES (?, ?, ?)
+            """,
+            (cursor.lastrowid, equipment_id, quantity),
+        )
+        new_stock = int(equipment["stock"]) + quantity
+        connection.execute(
+            "UPDATE equipment SET stock = ? WHERE id = ?",
+            (new_stock, equipment_id),
+        )
+        sync_equipment_units(connection, equipment_id, new_stock)
+    record_audit(
+        int(actor["id"]), "barang_masuk", "stock_receipts", code,
+        f"equipment_id={equipment_id}; quantity={quantity}",
+    )
+    return code
+
+
+def render_stock_receipt() -> None:
+    actor = require_role(current_user(), "kepala", "petugas")
+    with connect_db() as connection:
+        equipment = connection.execute(
+            """
+            SELECT id, code, equipment_name, stock
+            FROM equipment ORDER BY equipment_name
+            """
+        ).fetchall()
+    st.subheader("Catat barang masuk")
+    if not equipment:
+        st.info("Tambahkan data alat sebelum mencatat barang masuk.")
+        return
+    labels = {
+        row["id"]: (
+            f'{row["code"]} — {row["equipment_name"]} · stok {row["stock"]}'
+        )
+        for row in equipment
+    }
+    with st.form("stock_receipt_form", clear_on_submit=True):
+        equipment_id = st.selectbox(
+            "Pilih alat",
+            options=list(labels),
+            format_func=lambda value: labels[value],
+        )
+        quantity = st.number_input("Jumlah barang masuk", min_value=1, step=1)
+        received_at = st.date_input("Tanggal barang masuk", value=date.today())
+        note = st.text_input("Nomor nota atau catatan")
+        submitted = st.form_submit_button("Simpan barang masuk", type="primary")
+    if submitted:
+        try:
+            code = record_stock_receipt(
+                equipment_id, int(quantity), received_at, note, actor
+            )
+        except (ValueError, PermissionError) as error:
+            st.error(str(error))
+        else:
+            st.success(f"Barang masuk {code} berhasil dicatat.")
+            st.rerun()
+
+
 def render_inventory() -> None:
+    user = require_role(current_user(), "kepala", "petugas")
     render_page_heading(
-        "Data alat",
-        "Kelola stok, status unit, dan tarif perlengkapan camping.",
+        "Inventaris",
+        "Lihat ketersediaan perlengkapan dan catat barang masuk.",
     )
     stock_summary = load_stock_summary(date.today())
     with connect_db() as connection:
@@ -1911,11 +2420,25 @@ def render_inventory() -> None:
     stats[1].metric("Jenis alat", equipment_count)
     stats[2].metric("Total unit", total_units)
     stats[3].metric("Siap disewa", available_units)
-    with st.container(key="page_panel_equipment"):
-        render_equipment()
+    if user["role"] == "kepala":
+        tabs = st.tabs(["Data alat", "Kategori", "Barang masuk"])
+        with tabs[0]:
+            render_equipment()
+        with tabs[1]:
+            render_categories()
+        with tabs[2]:
+            render_stock_receipt()
+    else:
+        st.dataframe(
+            load_equipment_unit_rows(date.today()),
+            hide_index=True,
+            width="stretch",
+        )
+        render_stock_receipt()
 
 
 def render_customers() -> None:
+    actor = require_role(current_user(), "kepala")
     render_page_heading(
         "Identitas penyewa",
         "Catat dan kelola nama, alamat, serta nomor telepon penyewa.",
@@ -1938,10 +2461,14 @@ def render_customers() -> None:
             else:
                 try:
                     with connect_db() as connection:
-                        connection.execute(
+                        cursor = connection.execute(
                             "INSERT INTO customers (name, address, phone) VALUES (?, ?, ?)",
                             (name.strip(), address.strip(), phone.strip()),
                         )
+                    record_audit(
+                        int(actor["id"]), "buat_penyewa", "customers",
+                        cursor.lastrowid, name.strip(),
+                    )
                     st.success("Identitas penyewa berhasil ditambahkan.")
                     st.rerun()
                 except sqlite3.IntegrityError:
@@ -2013,6 +2540,10 @@ def render_customers() -> None:
                                 selected_id,
                             ),
                         )
+                    record_audit(
+                        int(actor["id"]), "ubah_penyewa", "customers",
+                        selected_id, new_name.strip(),
+                    )
                     st.success("Identitas penyewa berhasil diperbarui.")
                     st.rerun()
                 except sqlite3.IntegrityError:
@@ -2030,6 +2561,9 @@ def render_customers() -> None:
                     connection.execute(
                         "DELETE FROM customers WHERE id = ?", (selected_id,)
                     )
+                record_audit(
+                    int(actor["id"]), "hapus_penyewa", "customers", selected_id
+                )
                 st.success("Identitas penyewa berhasil dihapus.")
                 st.rerun()
             except sqlite3.IntegrityError:
@@ -2043,7 +2577,9 @@ def save_rental(
     start: date,
     due: date,
     quantities: dict[int, int],
+    actor: dict[str, object],
 ) -> str:
+    require_role(actor, "kepala", "petugas")
     if due < start:
         raise ValueError("Tanggal kembali tidak boleh lebih awal dari tanggal sewa.")
     if not quantities:
@@ -2104,8 +2640,8 @@ def save_rental(
             """
             INSERT INTO rental_transactions (
                 code, customer_id, customer_name, customer_address, customer_phone,
-                rent_date, due_date, total, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Aktif', ?)
+                rent_date, due_date, total, status, created_at, created_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Aktif', ?, ?)
             """,
             (
                 code,
@@ -2117,6 +2653,7 @@ def save_rental(
                 due.isoformat(),
                 total,
                 datetime.now().isoformat(timespec="seconds"),
+                str(actor["username"]),
             ),
         )
         transaction_id = connection.execute(
@@ -2144,10 +2681,14 @@ def save_rental(
                 for unit_id in unit_ids
             ],
         )
+    record_audit(
+        int(actor["id"]), "buat_penyewaan", "rental_transactions", code
+    )
     return code
 
 
 def render_new_rental() -> None:
+    require_role(current_user(), "kepala", "petugas")
     render_page_heading(
         "Penyewaan baru",
         "Isi identitas penyewa, pilih perlengkapan, dan tentukan periode sewa.",
@@ -2270,6 +2811,7 @@ def render_new_rental() -> None:
                     start,
                     due,
                     quantities,
+                    require_role(current_user(), "kepala", "petugas"),
                 )
                 st.session_state.last_saved_rental = code
                 st.session_state.rental_form_version = version + 1
@@ -2281,9 +2823,16 @@ def render_new_rental() -> None:
         st.success(f"Penyewaan {st.session_state.pop('last_saved_rental')} berhasil disimpan.")
 
 
-def return_transaction(transaction: sqlite3.Row, actual_return: date) -> int:
+def return_transaction(
+    transaction: sqlite3.Row,
+    actual_return: date,
+    actor: dict[str, object],
+) -> int:
+    require_role(actor, "kepala", "petugas")
     if transaction["status"] == "Selesai":
         raise ValueError("Transaksi ini sudah selesai.")
+    if transaction["status"] == "Dibatalkan":
+        raise ValueError("Transaksi yang dibatalkan tidak dapat dikembalikan.")
     start = date.fromisoformat(transaction["rent_date"])
     if actual_return < start:
         raise ValueError("Tanggal pengembalian tidak boleh sebelum tanggal sewa.")
@@ -2297,7 +2846,8 @@ def return_transaction(transaction: sqlite3.Row, actual_return: date) -> int:
         for row in details
     )
     with connect_db() as connection:
-        connection.execute(
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
             """
             UPDATE rental_transactions
             SET status = 'Selesai', returned_at = ?, fine = ?
@@ -2305,7 +2855,141 @@ def return_transaction(transaction: sqlite3.Row, actual_return: date) -> int:
             """,
             (actual_return.isoformat(), fine, transaction["id"]),
         )
+        if cursor.rowcount != 1:
+            raise ValueError("Transaksi sudah berubah atau tidak dapat diproses.")
+        unit_rows = connection.execute(
+            """
+            SELECT ru.equipment_unit_id, d.daily_rate
+            FROM rental_unit_details ru
+            JOIN equipment_units u ON u.id = ru.equipment_unit_id
+            JOIN rental_details d
+              ON d.transaction_id = ru.transaction_id
+             AND d.equipment_id = u.equipment_id
+            WHERE ru.transaction_id = ?
+            """,
+            (transaction["id"],),
+        ).fetchall()
+        connection.executemany(
+            """
+            INSERT OR REPLACE INTO rental_unit_returns
+                (transaction_id, equipment_unit_id, returned_at, fine)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (
+                    transaction["id"],
+                    row["equipment_unit_id"],
+                    actual_return.isoformat(),
+                    calculate_fine(late_days, 1, row["daily_rate"]),
+                )
+                for row in unit_rows
+            ],
+        )
+    record_audit(
+        int(actor["id"]),
+        "pengembalian",
+        "rental_transactions",
+        transaction["id"],
+        f"fine={fine}",
+    )
     return fine
+
+
+def cancel_transaction(
+    transaction_id: int,
+    reason: str,
+    actor: dict[str, object],
+) -> None:
+    require_role(actor, "kepala")
+    cancellation_note = reason.strip()
+    if not cancellation_note:
+        raise ValueError("Alasan pembatalan wajib diisi.")
+    with connect_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        transaction = connection.execute(
+            "SELECT code, rent_date, status FROM rental_transactions WHERE id = ?",
+            (transaction_id,),
+        ).fetchone()
+        if transaction is None:
+            raise ValueError("Transaksi tidak ditemukan.")
+        if transaction["status"] != "Aktif":
+            raise ValueError("Hanya transaksi aktif yang dapat dibatalkan.")
+        if date.fromisoformat(transaction["rent_date"]) <= date.today():
+            raise ValueError("Transaksi hanya dapat dibatalkan sebelum tanggal sewa.")
+        connection.execute(
+            """
+            UPDATE rental_transactions
+            SET status = 'Dibatalkan', cancelled_by = ?, cancelled_at = ?,
+                cancellation_note = ?
+            WHERE id = ?
+            """,
+            (
+                str(actor["username"]),
+                now_timestamp(),
+                cancellation_note,
+                transaction_id,
+            ),
+        )
+        connection.execute(
+            "DELETE FROM rental_unit_details WHERE transaction_id = ?",
+            (transaction_id,),
+        )
+    record_audit(
+        int(actor["id"]),
+        "batalkan_penyewaan",
+        "rental_transactions",
+        transaction_id,
+        cancellation_note,
+    )
+
+
+def record_rental_payment(
+    transaction_id: int,
+    kind: str,
+    amount: int,
+    paid_at: date,
+    method: str,
+    note: str,
+    actor: dict[str, object],
+) -> None:
+    require_role(actor, "kepala", "petugas")
+    if kind not in ("Pembayaran", "Uang jaminan", "Pengembalian uang jaminan"):
+        raise ValueError("Jenis pembayaran tidak valid.")
+    if amount <= 0:
+        raise ValueError("Nominal pembayaran harus lebih dari nol.")
+    if method not in ("Tunai", "Transfer", "QRIS"):
+        raise ValueError("Metode pembayaran tidak valid.")
+    with connect_db() as connection:
+        transaction = connection.execute(
+            "SELECT status FROM rental_transactions WHERE id = ?",
+            (transaction_id,),
+        ).fetchone()
+        if transaction is None or transaction["status"] == "Dibatalkan":
+            raise ValueError("Transaksi tidak ditemukan atau sudah dibatalkan.")
+        connection.execute(
+            """
+            INSERT INTO rental_payments
+                (transaction_id, kind, amount, paid_at, method, note)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                transaction_id,
+                kind,
+                amount,
+                datetime.combine(paid_at, datetime.min.time()).isoformat(
+                    timespec="seconds"
+                ),
+                method,
+                note.strip(),
+            ),
+        )
+    record_audit(
+        int(actor["id"]),
+        "pembayaran",
+        "rental_transactions",
+        transaction_id,
+        f"{kind}; amount={amount}; method={method}",
+    )
 
 
 def render_transaction_details(transaction: sqlite3.Row) -> None:
@@ -2342,15 +3026,96 @@ def render_transaction_details(transaction: sqlite3.Row) -> None:
             hide_index=True,
             width="stretch",
         )
+        with connect_db() as connection:
+            payments = connection.execute(
+                """
+                SELECT kind, amount, paid_at, method, note
+                FROM rental_payments
+                WHERE transaction_id = ?
+                ORDER BY paid_at, id
+                """,
+                (transaction_id,),
+            ).fetchall()
+    st.subheader("Pembayaran")
+    st.dataframe(
+        [
+            {
+                "Jenis": row["kind"],
+                "Nominal": rupiah(row["amount"]),
+                "Tanggal": row["paid_at"],
+                "Metode": row["method"],
+                "Catatan": row["note"],
+            }
+            for row in payments
+        ],
+        hide_index=True,
+        width="stretch",
+    )
 
 
-def render_transactions() -> None:
+def render_transaction_actions(transaction: sqlite3.Row) -> None:
+    actor = require_role(current_user(), "kepala", "petugas")
+    if transaction["status"] == "Dibatalkan":
+        st.info(f"Alasan pembatalan: {transaction['cancellation_note'] or '—'}")
+        return
+    with st.expander("Catat pembayaran"):
+        with st.form(f"payment_{transaction['id']}", clear_on_submit=True):
+            payment_kind = st.selectbox(
+                "Jenis",
+                ("Pembayaran", "Uang jaminan", "Pengembalian uang jaminan"),
+            )
+            amount = st.number_input("Nominal (Rp)", min_value=1, step=10000)
+            method = st.selectbox("Metode", ("Tunai", "Transfer", "QRIS"))
+            paid_at = st.date_input("Tanggal pembayaran", value=date.today())
+            note = st.text_input("Catatan pembayaran")
+            submitted = st.form_submit_button("Simpan pembayaran")
+        if submitted:
+            try:
+                record_rental_payment(
+                    transaction["id"],
+                    payment_kind,
+                    int(amount),
+                    paid_at,
+                    method,
+                    note,
+                    actor,
+                )
+            except (ValueError, PermissionError) as error:
+                st.error(str(error))
+            else:
+                st.success("Pembayaran berhasil dicatat.")
+                st.rerun()
+
+    if actor["role"] == "kepala":
+        rent_date = date.fromisoformat(transaction["rent_date"])
+        if transaction["status"] == "Aktif" and rent_date > date.today():
+            with st.expander("Batalkan transaksi"):
+                with st.form(f"cancel_{transaction['id']}"):
+                    reason = st.text_area("Alasan pembatalan")
+                    submitted_cancel = st.form_submit_button(
+                        "Batalkan transaksi", type="primary"
+                    )
+                if submitted_cancel:
+                    try:
+                        cancel_transaction(transaction["id"], reason, actor)
+                    except (ValueError, PermissionError) as error:
+                        st.error(str(error))
+                    else:
+                        st.success("Transaksi dibatalkan dan unit dilepas.")
+                        st.rerun()
+
+
+def render_transactions(title: str = "Transaksi") -> None:
+    require_role(current_user(), "kepala", "petugas")
     render_page_heading(
-        "Transaksi",
+        title,
         "Telusuri riwayat penyewaan, status, dan rincian perlengkapan.",
     )
     transactions = load_transactions()
-    current = [row for row in transactions if row["status"] != "Selesai"]
+    current = [
+        row for row in transactions
+        if row["status"] not in ("Selesai", "Dibatalkan")
+    ]
     overdue = [row for row in current if transaction_status(row) == "Terlambat"]
     returned = [row for row in transactions if row["status"] == "Selesai"]
     stats = st.columns(4)
@@ -2362,6 +3127,8 @@ def render_transactions() -> None:
     if not transactions:
         with st.container(key="page_panel_transaction_empty"):
             st.info("Belum ada transaksi. Buat transaksi pertama di menu Penyewaan baru.")
+        if current_user()["role"] == "petugas":
+            render_login_history()
         return
 
     status_options = [
@@ -2370,14 +3137,21 @@ def render_transactions() -> None:
         "Sedang disewa",
         "Terlambat",
         "Dikembalikan",
+        "Dibatalkan",
     ]
     with st.container(key="page_panel_transaction_filters"):
         st.markdown('<div class="section-heading">Cari & filter transaksi</div>', unsafe_allow_html=True)
-        search_col, status_col = st.columns((2, 1))
+        search_col, status_col, start_col, end_col = st.columns((2, 1, 1, 1))
         with search_col:
             search = st.text_input("Cari kode transaksi, nama, atau nomor telepon")
         with status_col:
             selected_status = st.selectbox("Filter status", status_options)
+        with start_col:
+            filter_start = st.date_input(
+                "Dari tanggal sewa", value=date.today().replace(day=1)
+            )
+        with end_col:
+            filter_end = st.date_input("Sampai tanggal sewa", value=date.today())
     visible = [
         row
         for row in transactions
@@ -2390,6 +3164,7 @@ def render_transactions() -> None:
             selected_status == "Semua status"
             or transaction_status(row) == selected_status
         )
+        and filter_start.isoformat() <= row["rent_date"] <= filter_end.isoformat()
     ]
 
     table = [
@@ -2420,6 +3195,8 @@ def render_transactions() -> None:
             mime="text/csv",
             disabled=not table,
         )
+    if current_user()["role"] == "petugas":
+        render_login_history()
 
     if not visible:
         st.info("Tidak ada transaksi yang cocok dengan pencarian atau filter ini.")
@@ -2436,6 +3213,7 @@ def render_transactions() -> None:
     )
     transaction = next(row for row in visible if row["id"] == transaction_id)
     render_transaction_details(transaction)
+    render_transaction_actions(transaction)
     if transaction["returned_at"]:
         st.success(
             f"Dikembalikan pada {transaction['returned_at']} · "
@@ -2444,12 +3222,16 @@ def render_transactions() -> None:
 
 
 def render_returns() -> None:
+    actor = require_role(current_user(), "kepala", "petugas")
     render_page_heading(
         "Pengembalian",
         "Proses pengembalian alat dan periksa denda keterlambatan.",
     )
     transactions = load_transactions()
-    pending = [row for row in transactions if row["status"] != "Selesai"]
+    pending = [
+        row for row in transactions
+        if row["status"] not in ("Selesai", "Dibatalkan")
+    ]
     overdue = [row for row in pending if transaction_status(row) == "Terlambat"]
     due_today = [
         row for row in pending
@@ -2500,13 +3282,13 @@ def render_returns() -> None:
             submitted = st.form_submit_button("Catat pengembalian", type="primary")
     if submitted:
         try:
-            fine = return_transaction(transaction, actual_return)
+            fine = return_transaction(transaction, actual_return, actor)
             st.success(
                 f"Pengembalian tercatat. Denda: {rupiah(fine)} "
                 f"(20% tarif harian per unit untuk setiap hari keterlambatan)."
             )
             st.rerun()
-        except ValueError as error:
+        except (ValueError, PermissionError) as error:
             st.error(str(error))
 
 
@@ -2537,9 +3319,10 @@ def render_auth_screen() -> None:
         if first_user:
             st.info(
                 "Belum ada akun. Akun pertama yang didaftarkan otomatis "
-                "menjadi owner. Pendaftaran berikutnya membuat akun kasir."
+                "menjadi Kepala. Akun berikutnya dibuat oleh Kepala."
             )
-        signin_tab, signup_tab = st.tabs(["Masuk", "Daftar"])
+        tabs = st.tabs(["Masuk", "Daftar"] if first_user else ["Masuk"])
+        signin_tab = tabs[0]
         with signin_tab:
             with st.form("signin_form"):
                 username = st.text_input("Username", key="signin_username")
@@ -2556,65 +3339,63 @@ def render_auth_screen() -> None:
                 else:
                     start_session(user)
                     st.rerun()
-        with signup_tab:
-            with st.form("signup_form"):
-                full_name = st.text_input(
-                    "Nama lengkap", key="signup_full_name"
-                )
-                username = st.text_input(
-                    "Username",
-                    key="signup_username",
-                    help=(
-                        "3-32 karakter: huruf, angka, titik, atau garis bawah. "
-                        "Akun baru terdaftar sebagai kasir."
-                    ),
-                )
-                password = st.text_input(
-                    "Password",
-                    type="password",
-                    key="signup_password",
-                    help=f"Minimal {MIN_PASSWORD_LENGTH} karakter.",
-                )
-                confirm = st.text_input(
-                    "Ulangi password",
-                    type="password",
-                    key="signup_confirm",
-                )
-                submitted = st.form_submit_button(
-                    "Daftar", type="primary", width="stretch"
-                )
-            if submitted:
-                if password != confirm:
-                    st.error("Konfirmasi password tidak sama.")
-                else:
-                    try:
-                        create_user(
-                            username,
-                            password,
-                            full_name,
-                            role="owner" if first_user else "kasir",
-                        )
-                    except ValueError as error:
-                        st.error(str(error))
+        if first_user:
+            with tabs[1]:
+                with st.form("signup_form"):
+                    full_name = st.text_input(
+                        "Nama lengkap", key="signup_full_name"
+                    )
+                    username = st.text_input(
+                        "Username",
+                        key="signup_username",
+                        help="3-32 karakter: huruf, angka, titik, atau garis bawah.",
+                    )
+                    password = st.text_input(
+                        "Password",
+                        type="password",
+                        key="signup_password",
+                        help=f"Minimal {MIN_PASSWORD_LENGTH} karakter.",
+                    )
+                    confirm = st.text_input(
+                        "Ulangi password",
+                        type="password",
+                        key="signup_confirm",
+                    )
+                    submitted = st.form_submit_button(
+                        "Daftar Kepala", type="primary", width="stretch"
+                    )
+                if submitted:
+                    if password != confirm:
+                        st.error("Konfirmasi password tidak sama.")
                     else:
-                        user, error = authenticate_user(username, password)
-                        if user is None:
-                            st.error(error)
+                        try:
+                            create_user(
+                                username,
+                                password,
+                                full_name,
+                                role="kepala",
+                            )
+                        except (ValueError, PermissionError) as error:
+                            st.error(str(error))
                         else:
-                            start_session(user)
-                            st.rerun()
+                            user, error = authenticate_user(username, password)
+                            if user is None:
+                                st.error(error)
+                            else:
+                                start_session(user)
+                                st.rerun()
 
 
 def render_login_history() -> None:
     user = current_user()
     if user is None:
         return
-    is_owner = user["role"] == "owner"
+    is_head = user["role"] == "kepala"
     render_page_heading(
         "Riwayat login",
         (
             "Catatan aktivitas masuk dan keluar seluruh akun."
-            if is_owner
+            if is_head
             else "Riwayat aktivitas masuk dan keluar akun Anda."
         ),
     )
@@ -2634,7 +3415,7 @@ def render_login_history() -> None:
         )
     st.divider()
     filter_choice = "Semua"
-    if is_owner and rows:
+    if is_head and rows:
         usernames = sorted({row["username_attempted"] for row in rows})
         filter_choice = st.selectbox(
             "Filter username",
@@ -2674,28 +3455,24 @@ def render_login_history() -> None:
 
 def render_user_management() -> None:
     user = current_user()
-    if user is None or user["role"] != "owner":
-        st.error("Halaman ini hanya dapat diakses oleh owner.")
+    if user is None or user["role"] != "kepala":
+        st.error("Halaman ini hanya dapat diakses oleh Kepala.")
         return
     render_page_heading(
-        "Manajemen pengguna",
-        "Kelola peran, status, dan password akun.",
+        "Pengguna & audit",
+        "Kelola akun dan tinjau jejak aktivitas.",
     )
     flash = st.session_state.pop("user_management_flash", "")
     if flash:
         st.success(flash)
-    rows = load_users()
+    rows = load_users(user)
     role_counts = Counter(str(row["role"]) for row in rows)
-    metrics = st.columns(4)
+    metrics = st.columns(3)
     metrics[0].metric("Total akun", len(rows))
     metrics[1].metric(
         "Akun aktif", sum(1 for row in rows if row["is_active"])
     )
     metrics[2].metric("Owner", role_counts.get("owner", 0))
-    metrics[3].metric(
-        "Admin / Kasir",
-        f'{role_counts.get("admin", 0)} / {role_counts.get("kasir", 0)}',
-    )
     st.dataframe(
         [
             {
@@ -2711,6 +3488,67 @@ def render_user_management() -> None:
                 ),
             }
             for row in rows
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    st.subheader("Riwayat login")
+    render_login_history()
+    with st.expander("Buat akun Petugas atau Owner"):
+        with st.form("create_managed_user", clear_on_submit=True):
+            full_name = st.text_input("Nama lengkap akun baru")
+            username = st.text_input("Username akun baru")
+            new_password = st.text_input(
+                "Password awal", type="password"
+            )
+            new_role = st.selectbox(
+                "Peran akun baru",
+                options=("petugas", "owner"),
+                format_func=lambda value: ROLE_LABELS[value],
+            )
+            submitted_create = st.form_submit_button("Buat akun")
+        if submitted_create:
+            try:
+                created = create_user(
+                    username,
+                    new_password,
+                    full_name,
+                    new_role,
+                    actor=user,
+                )
+            except (ValueError, PermissionError) as error:
+                st.error(str(error))
+            else:
+                record_audit(
+                    int(user["id"]),
+                    "buat_akun",
+                    "users",
+                    int(created["id"]),
+                    f"{created['username']} · {ROLE_LABELS[new_role]}",
+                )
+                st.success("Akun berhasil dibuat.")
+                st.rerun()
+
+    with connect_db() as connection:
+        audit_rows = connection.execute(
+            """
+            SELECT a.*, u.username
+            FROM audit_log a
+            LEFT JOIN users u ON u.id = a.actor_user_id
+            ORDER BY a.id DESC LIMIT 100
+            """
+        ).fetchall()
+    st.subheader("Audit trail terbaru")
+    st.dataframe(
+        [
+            {
+                "Waktu": format_timestamp(row["created_at"]),
+                "Pengguna": row["username"] or "Akun dihapus",
+                "Tindakan": row["action"],
+                "Entitas": f'{row["entity_type"]} · {row["entity_id"]}',
+                "Detail": row["details"],
+            }
+            for row in audit_rows
         ],
         hide_index=True,
         width="stretch",
@@ -2755,10 +3593,10 @@ def render_user_management() -> None:
     if submitted:
         try:
             if new_role != selected["role"]:
-                update_user_role(selected_id, new_role)
+                update_user_role(selected_id, new_role, user)
             if active != bool(selected["is_active"]):
-                set_user_active(selected_id, active)
-        except ValueError as error:
+                set_user_active(selected_id, active, user)
+        except (ValueError, PermissionError) as error:
             st.error(str(error))
         else:
             st.session_state["user_management_flash"] = (
@@ -2791,8 +3629,8 @@ def render_user_management() -> None:
             st.error("Konfirmasi password tidak sama.")
         else:
             try:
-                reset_user_password(reset_id, new_password)
-            except ValueError as error:
+                reset_user_password(reset_id, new_password, user)
+            except (ValueError, PermissionError) as error:
                 st.error(str(error))
             else:
                 st.session_state["user_management_flash"] = (
@@ -2809,13 +3647,13 @@ def main() -> None:
     )
     add_page_style()
     init_db()
-    user = current_user()
+    user = refresh_session_user()
     if user is None:
         render_auth_screen()
         return
     logo = brand_logo_html()
     role = str(user["role"])
-    pages = list(ROLE_PAGES.get(role, ROLE_PAGES["kasir"]))
+    pages = list(ROLE_PAGES.get(role, ROLE_PAGES["petugas"]))
     with st.sidebar:
         st.markdown(
             f"""
@@ -2852,28 +3690,48 @@ def main() -> None:
         )
         if st.button("Keluar", key="logout_button", width="stretch"):
             end_session()
+        with st.expander("Ganti password"):
+            with st.form("change_own_password", clear_on_submit=True):
+                old_password = st.text_input(
+                    "Password saat ini", type="password"
+                )
+                new_password = st.text_input(
+                    "Password baru", type="password"
+                )
+                confirm_password = st.text_input(
+                    "Ulangi password baru", type="password"
+                )
+                change_submitted = st.form_submit_button("Simpan password")
+            if change_submitted:
+                if new_password != confirm_password:
+                    st.error("Konfirmasi password tidak sama.")
+                else:
+                    try:
+                        change_own_password(old_password, new_password, user)
+                    except ValueError as error:
+                        st.error(str(error))
+                    else:
+                        st.success("Password berhasil diperbarui.")
 
     with st.container(key="app_surface"):
-        page = st.session_state.get("main_menu", "Ringkasan")
+        page = st.session_state.get("main_menu", pages[0])
         if page not in pages:
-            page = "Ringkasan"
+            page = pages[0]
             st.session_state["main_menu"] = page
         if page == "Ringkasan":
             render_dashboard()
-        elif page == "Data alat":
+        elif page == "Dasbor Owner":
+            render_owner_dashboard()
+        elif page == "Inventaris":
             render_inventory()
-        elif page == "Kategori alat":
-            render_categories()
         elif page == "Identitas penyewa":
             render_customers()
-        elif page == "Penyewaan baru":
-            render_new_rental()
         elif page == "Transaksi":
-            render_transactions()
+            render_new_rental()
         elif page == "Pengembalian":
             render_returns()
-        elif page == "Riwayat login":
-            render_login_history()
+        elif page == "Laporan":
+            render_transactions("Laporan")
         else:
             render_user_management()
 

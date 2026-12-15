@@ -3,7 +3,7 @@
 Aplikasi administrasi penyewaan perlengkapan camping berbasis Streamlit dan SQLite.
 Fitur yang tersedia: ringkasan, data alat dan unit, kategori, identitas penyewa,
 penyewaan, transaksi, pengembalian, login multi-peran dengan riwayat aktivitas, serta
-manajemen pengguna untuk owner.
+manajemen pengguna dan audit untuk Kepala serta Dasbor Owner baca-saja.
 
 ## Menjalankan di Windows
 
@@ -21,15 +21,23 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+Pengujian otomatis:
+
+```powershell
+.venv\Scripts\python.exe -m unittest -v
+```
+
+Di macOS/Linux, gunakan `.venv/bin/python -m unittest -v`.
+
 Database `inhara_camp.db` dibuat otomatis di folder proyek. Lokasi database dapat
 diubah dengan variabel lingkungan `INHARA_DB_PATH`.
 
 ## Login dan pengguna
 
 - Saat pertama dijalankan belum ada akun. Akun pertama yang didaftarkan melalui
-  tab **Daftar** otomatis menjadi **owner**.
-- Pendaftaran berikutnya membuat akun **kasir**; owner dapat mengubah perannya
-  menjadi **admin** melalui halaman **Manajemen pengguna**.
+  tab **Daftar** otomatis menjadi **Kepala**.
+- Setelah itu, pendaftaran publik ditutup. Kepala membuat akun **Petugas** atau
+  **Owner** melalui halaman **Pengguna & audit**.
 - Password disimpan sebagai hash **PBKDF2-HMAC-SHA256** (600.000 iterasi, salt
   acak per akun). Password asli tidak pernah disimpan.
 - Setelah 5 kali gagal login untuk username yang sama dalam 15 menit, percobaan
@@ -39,28 +47,27 @@ diubah dengan variabel lingkungan `INHARA_DB_PATH`.
 
 ### Peran dan akses menu
 
-| Menu                  | Owner | Admin | Kasir |
-| --------------------- | :---: | :---: | :---: |
-| Ringkasan             |  Ya   |  Ya   |  Ya   |
-| Data alat             |  Ya   |  Ya   |  -    |
-| Kategori alat         |  Ya   |  Ya   |  -    |
-| Identitas penyewa     |  Ya   |  Ya   |  Ya   |
-| Penyewaan baru        |  Ya   |  Ya   |  Ya   |
-| Transaksi             |  Ya   |  Ya   |  Ya   |
-| Pengembalian          |  Ya   |  Ya   |  Ya   |
-| Riwayat login         |  Ya   |  Ya   |  Ya   |
-| Manajemen pengguna    |  Ya   |  -    |  -    |
+| Menu / tindakan       | Kepala | Petugas | Owner |
+| --------------------- | :----: | :-----: | :---: |
+| Ringkasan             |   Ya   |   Ya    |   -   |
+| Inventaris/barang masuk | Ya   |   Ya    |   -   |
+| Ubah alat/kategori/penyewa | Ya |   -     |   -   |
+| Transaksi/pembayaran/pengembalian | Ya | Ya | - |
+| Laporan operasional   |   Ya   |   Ya    |   -   |
+| Batalkan transaksi    |   Ya   |   -     |   -   |
+| Pengguna & audit      |   Ya   |   -     |   -   |
+| Riwayat login         | Semua akun | Akun sendiri | - |
+| Dasbor Owner/CSV      |   -    |   -     |  Ya   |
+| Ganti sandi sendiri   |   Ya   |   Ya    |  Ya   |
 
-- **Owner** mengelola seluruh operasional dan akun pengguna. Halaman
-  **Manajemen pengguna** memungkinkan owner mengubah peran, menonaktifkan akun,
-  dan mereset password. Sistem menolak perubahan yang menghilangkan owner aktif
-  terakhir.
-- **Admin** mengelola inventaris (data alat dan kategori) serta seluruh transaksi,
-  tanpa akses ke manajemen pengguna.
-- **Kasir** fokus pada pelayanan penyewaan dan pengembalian tanpa akses ke
-  inventaris dan manajemen pengguna.
-- Owner melihat riwayat login seluruh akun beserta filter username; admin dan
-  kasir hanya melihat riwayat aktivitas akunnya sendiri.
+- **Kepala** mengelola data master dan akun, meninjau audit, serta menjalankan
+  seluruh proses operasional. Sistem mempertahankan setidaknya satu Kepala aktif.
+- **Petugas** menangani barang masuk, transaksi, pembayaran, pengembalian, dan
+  laporan, tetapi tidak mengubah data master atau mengelola akun.
+- **Owner** hanya membaca Dasbor Owner dan mengunduh rekap CSV; akses operasional
+  diperiksa di backend, bukan hanya dengan menyembunyikan menu.
+- Kepala melihat riwayat login semua akun; Petugas hanya melihat riwayat akunnya
+  melalui halaman Laporan.
 
 ## Dokumentasi
 
@@ -68,7 +75,7 @@ diubah dengan variabel lingkungan `INHARA_DB_PATH`.
 | --- | --- |
 | [docs/01_erd_dan_kamus_data.md](docs/01_erd_dan_kamus_data.md) | ERD dan kamus data |
 | [docs/02_rancangan_akses_dan_dasbor.md](docs/02_rancangan_akses_dan_dasbor.md) | Matriks akses dan rancangan Dasbor Owner |
-| [docs/03_hasil_pengujian.md](docs/03_hasil_pengujian.md) | Skenario black-box dan hasil pytest |
+| [docs/03_hasil_pengujian.md](docs/03_hasil_pengujian.md) | Skenario black-box dan hasil pengujian otomatis |
 | [docs/04_panduan_pengguna.md](docs/04_panduan_pengguna.md) | Panduan penggunaan dan bukti visual per role |
 
 Tangkapan layar dan diagram ERD tersedia di `docs/screenshot/` dan `docs/`.
@@ -97,8 +104,10 @@ tidak terkirim dalam teks biasa.
 ## Catatan
 
 - Stok dan tarif sewa contoh adalah data simulasi, bukan data faktual perusahaan.
-- Database lama dengan peran `admin`/`staf` dimigrasikan otomatis saat aplikasi
-  dijalankan: `staf` menjadi `kasir`, dan akun pertama dipromosikan menjadi
-  `owner` bila belum ada owner.
+- Database lama dimigrasikan saat aplikasi dijalankan: `admin` menjadi `kepala`,
+  sedangkan `kasir`/`staf` menjadi `petugas`. Jika belum ada Kepala, akun paling
+  awal dipromosikan agar manajemen sistem tetap dapat diakses.
 - Untuk mengulang data awal, tutup aplikasi lalu hapus file `inhara_camp.db` dan
   jalankan kembali aplikasi.
+- Database lokal diabaikan Git; gunakan data simulasi dan jangan commit database
+  berisi data penyewa atau transaksi nyata.

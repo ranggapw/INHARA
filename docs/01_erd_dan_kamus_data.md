@@ -6,6 +6,7 @@ transaksi tidak boleh diisi dengan data pelanggan atau transaksi nyata.
 ```mermaid
 erDiagram
     USERS ||--o{ AUDIT_LOG : performs
+    USERS o|--o{ LOGIN_HISTORY : logs
     CUSTOMERS ||--o{ RENTAL_TRANSACTIONS : rents
     RENTAL_TRANSACTIONS ||--o{ RENTAL_PAYMENTS : records
     RENTAL_TRANSACTIONS ||--o{ RENTAL_DETAILS : contains
@@ -21,9 +22,11 @@ erDiagram
         int id PK
         string username
         string password_hash
+        string full_name
         string role
         bool is_active
         datetime created_at
+        datetime last_login_at
     }
     CATEGORIES {
         int id PK
@@ -34,6 +37,7 @@ erDiagram
     EQUIPMENT {
         int id PK
         string code
+        string name
         string equipment_name
         int category_id FK
         int stock
@@ -104,6 +108,7 @@ erDiagram
         datetime received_at
         string note
         datetime created_at
+        string created_by
     }
     STOCK_RECEIPT_DETAILS {
         int id PK
@@ -118,6 +123,16 @@ erDiagram
         string entity_type
         string entity_id
         string details
+        datetime created_at
+    }
+    LOGIN_HISTORY {
+        int id PK
+        int user_id FK
+        string username_attempted
+        string action
+        string reason
+        string ip_address
+        string user_agent
         datetime created_at
     }
     APP_SETTINGS {
@@ -138,9 +153,9 @@ yang ditunjukkan oleh dua atribut bertanda `PK`.
 
 | Tabel | Kolom penting | Keterangan |
 |---|---|---|
-| `users` | `username`, `password_hash`, `role`, `is_active` | Akun individu; role saat ini `Petugas`, `Kepala`, atau `Owner`; sandi disimpan sebagai hash PBKDF2. |
+| `users` | `username`, `password_hash`, `full_name`, `role`, `is_active`, `created_at`, `last_login_at` | Akun individu; role `Kepala`, `Petugas`, atau `Owner`; sandi disimpan sebagai hash PBKDF2. |
 | `categories` | `code`, `name`, `description` | Kategori alat camping. |
-| `equipment` | `code`, `equipment_name`, `category_id`, `stock`, `daily_rate` | Master alat dan tarif sewa per hari. |
+| `equipment` | `code`, `name`, `equipment_name`, `category_id`, `stock`, `daily_rate` | Master jenis/nama alat, kategori, stok, dan tarif sewa per hari. |
 | `equipment_units` | `equipment_id`, `unit_number`, `unit_code`, `is_active` | Unit fisik inventaris dengan kode unik. |
 | `customers` | `name`, `address`, `phone` | Identitas contoh yang digunakan transaksi simulasi. |
 | `rental_transactions` | `code`, `customer_id`, `customer_name`, `customer_address`, `customer_phone`, `rent_date`, `due_date`, `total`, `status`, `returned_at`, `fine`, `created_at` | Header penyewaan dan snapshot identitas penyewa; transaksi batal tetap disimpan. |
@@ -149,10 +164,11 @@ yang ditunjukkan oleh dua atribut bertanda `PK`.
 | `rental_unit_details` | `transaction_id`, `equipment_unit_id` | Unit inventaris yang dialokasikan ke penyewaan. |
 | `rental_unit_returns` | `transaction_id`, `equipment_unit_id`, `returned_at`, `fine` | Pengembalian unit dan denda. |
 | `rental_payments` | `transaction_id`, `kind`, `amount`, `paid_at`, `method`, `note` | Pembayaran, uang jaminan, dan pengembalian uang jaminan. |
-| `stock_receipts` | `code`, `received_at`, `note`, `created_at` | Header pencatatan barang masuk. |
+| `stock_receipts` | `code`, `received_at`, `note`, `created_at`, `created_by` | Header pencatatan barang masuk dan username pencatat. |
 | `stock_receipt_details` | `receipt_id`, `equipment_id`, `quantity` | Jumlah barang masuk per alat pada satu nota penerimaan. |
 | `audit_log` | `actor_user_id`, `action`, `entity_type`, `entity_id`, `details`, `created_at` | Jejak aktivitas akun dan perubahan bisnis. |
-| `app_settings` | `key`, `value` | Versi seed katalog dan penanda seed data simulasi. |
+| `login_history` | `user_id`, `username_attempted`, `action`, `reason`, `ip_address`, `user_agent`, `created_at` | Riwayat login sukses, gagal, dan logout. |
+| `app_settings` | `key`, `value` | Penyimpanan key-value untuk konfigurasi aplikasi. |
 
 `created_by` dan `cancelled_by` adalah snapshot username, sedangkan `audit_log`
 tetap menyimpan relasi ke akun yang melakukan aksi melalui `actor_user_id`.
